@@ -29,6 +29,14 @@ export function limpar(pts) {
     const r2 = pts[i + 1][1] / pts[i - 1][1] - 1;
     if (Math.abs(r1) > 0.15 && Math.abs(r2) < 0.03) drop.add(i);
   }
+  // pedaços curtos (até 3 pregões) presos entre dois trechos descartados também são suspeitos
+  for (let i = 0; i < pts.length; ) {
+    if (drop.has(i)) { i++; continue; }
+    let j = i;
+    while (j < pts.length && !drop.has(j)) j++;
+    if (i > 0 && j < pts.length && j - i <= 3) for (let k = i; k < j; k++) drop.add(k);
+    i = j;
+  }
   if (!drop.size) return { pts, removidos: [] };
   const idx = [...drop].sort((a, b) => a - b);
   const removidos = [];

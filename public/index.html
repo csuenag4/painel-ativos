@@ -83,6 +83,7 @@ tbody tr.ativo:hover td{background:var(--hover)}
 .tk{font-weight:600;color:var(--strong)}
 .nm{display:block;font-size:12.5px;color:var(--muted);max-width:340px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .dt{display:block;font-size:11.5px;color:var(--muted)}
+sup{font-size:.7em;margin-left:1px;color:var(--muted)}
 .pos{color:var(--pos)} .neg{color:var(--neg)} .nulo{color:var(--nulo)}
 .spark{display:block;margin-left:auto}
 .falha{color:var(--neg);font-size:12.5px}
@@ -229,6 +230,7 @@ footer .assin{color:var(--text)}
           <tbody id="corpo"></tbody>
         </table>
       </div>
+      <p class="aviso" id="notaParcial"></p>
       <p class="aviso" id="notaMoeda"></p>
     </div>
   </section>
@@ -395,14 +397,14 @@ async function api(path, opts) {
   return j;
 }
 // Tira o "juridiquês" dos nomes que o Yahoo devolve (ex.: "... FUNDO DE INDICE RESPONSABILIDADE LIMITADA")
-const LIXO_NOME = /\b(FUNDO DE [ÍI]NDICE|FDO\.? DE [ÍI]NDICE|FUNDO DE INVESTIMENTO|FUNDO|FDO\.?|INVESTIMENTO|RESPONSABILIDADE|RESP\.?|LIMITADA|LTDA\.?|PUBLIC LIMITED COMPANY|PLC|ETF FIC)\b/gi;
+const LIXO_NOME = /\b(CLASSE DE [ÍI]NDICE|FUNDO DE [ÍI]NDICE|FDO\.? DE [ÍI]NDICE|FUNDO DE INVESTIMENTO|FUNDO|FDO\.?|INVESTIMENTO|RESPONSABILIDADE|RESP\.?|LIMITADA|LTDA\.?|PUBLIC LIMITED COMPANY|PLC|ETF FIC)\b/gi;
 function limparNome(n) {
   if (!n) return "";
   const partes = String(n).split(" - ").map((x) => x.trim()).filter(Boolean);
   const util = partes.filter((x) => x.replace(LIXO_NOME, "").replace(/[\s.,-]/g, "").length > 0);
   let r = util.length ? util[util.length - 1] : "";
-  r = r.replace(/(\s+(FUNDO DE [ÍI]NDICE|FDO\.? DE [ÍI]NDICE|FUNDO|FDO\.?|RESPONSABILIDADE|RESP\.?|LIMITADA|LTDA\.?))+\s*$/i, "").trim();
-  return r;
+  r = r.replace(/[\s\-–—,.]+$/, "").replace(/(\s+(CLASSE DE [ÍI]NDICE|FUNDO DE [ÍI]NDICE|FDO\.? DE [ÍI]NDICE|FUNDO|FDO\.?|RESPONSABILIDADE|RESP\.?|LIMITADA|LTDA\.?))+[\s\-–—,.]*$/i, "").trim();
+  return r.length >= 4 ? r : "";
 }
 function tickerDe(symbol) {
   if (/=X$/.test(symbol)) { const b = symbol.replace("=X", ""); return b.length === 6 ? b.slice(0, 3) + "/" + b.slice(3) : b; }
@@ -509,16 +511,27 @@ function valorAte(s, d, estrito) {
   for (let i = s.length - 1; i >= 0; i--) if (estrito ? s[i][0] < d : s[i][0] <= d) return s[i][1];
   return null;
 }
+// Ponto de partida de um período. Se o último preço antes da data estiver longe demais
+// (buraco no histórico ou ativo mais novo), usa a primeira cotação confiável depois dela e marca como parcial.
+const TOL_DIAS = 10;
+function basePeriodo(s, d, estrito, permiteParcial = true) {
+  let i = s.length - 1;
+  while (i >= 0 && !(estrito ? s[i][0] < d : s[i][0] <= d)) i--;
+  if (i >= 0 && dias(s[i][0], d) <= TOL_DIAS) return { v: s[i][1], d: s[i][0] };
+  if (!permiteParcial) return null;
+  const j = i + 1;
+  return j < s.length - 1 ? { v: s[j][1], d: s[j][0], parcial: true } : null;
+}
 function variacoes(sym) {
   const s = serie(sym, "5y", true);
   if (s.length < 2) return {};
   const [dU, vU] = s[s.length - 1];
-  const r = (b) => (b ? vU / b - 1 : null);
+  const r = (b) => (b ? vU / b.v - 1 : null);
+  const bMes = basePeriodo(s, dU.slice(0, 7) + "-01", true), bAno = basePeriodo(s, dU.slice(0, 4) + "-01-01", true), b12 = basePeriodo(s, addMeses(dU, -12), false);
   const v = {
-    dia: r(valorAte(s, dU, true)),
-    mes: r(valorAte(s, dU.slice(0, 7) + "-01", true)),
-    ano: r(valorAte(s, dU.slice(0, 4) + "-01-01", true)),
-    m12: s[0][0] <= addMeses(dU, -12) ? r(valorAte(s, addMeses(dU, -12), false)) : null,
+    dia: r(basePeriodo(s, dU, true, false)),
+    mes: r(bMes), ano: r(bAno), m12: r(b12),
+    desde: { mes: bMes?.parcial ? bMes.d : null, ano: bAno?.parcial ? bAno.d : null, m12: b12?.parcial ? b12.d : null },
   };
   if (sym === "CDI") { const c = CDI["5y"]; const t = c?.[c.length - 1]?.[2]; v.dia = t != null ? t / 100 : null; v.taxaAno = t != null ? Math.pow(1 + t / 100, 252) - 1 : null; }
   return v;
@@ -536,7 +549,8 @@ function inicioPeriodo(per, dU, d0) {
 }
 const rangeDe = (per) => (per === "max" ? "max" : "5y");
 function recortar(s, ini) {
-  const i = buscaAte(s, ini);
+  let i = buscaAte(s, ini);
+  if (i >= 0 && i < s.length - 1 && dias(s[i][0], ini) > TOL_DIAS) i++; // não começa do outro lado de um buraco
   return s.slice(Math.max(0, i));
 }
 function estat(s) {
@@ -651,6 +665,11 @@ function celulaPreco(a) {
   const dt = h.dataPreco && h.dataPreco !== hojeISO() ? `<span class="dt">em ${fmtData(h.dataPreco).slice(0, 5)}</span>` : "";
   return preco(v, m, idx) + dt;
 }
+function pctDesde(v, campo) {
+  const d = v.desde?.[campo];
+  if (!d || v[campo] == null) return pct(v[campo]);
+  return `<span title="Medido desde ${fmtData(d)}, primeira cotação confiável da fonte no período">${pct(v[campo])}<sup>*</sup></span>`;
+}
 function linhaAtivo(a, i, total) {
   const v = variacoes(a.symbol);
   const nome = nomeExibido(a);
@@ -664,7 +683,7 @@ function linhaAtivo(a, i, total) {
   const ed = S.editando
     ? `<td class="col-ed"><button class="ico" data-mover="${i}" data-dir="-1" ${i === 0 ? "disabled" : ""} aria-label="Subir">↑</button><button class="ico" data-mover="${i}" data-dir="1" ${i === total - 1 ? "disabled" : ""} aria-label="Descer">↓</button><button class="ico" data-remover="${i}" aria-label="Remover">✕</button></td>`
     : `<td class="col-ed oculto"></td>`;
-  return `<tr class="ativo" data-sym="${esc(a.symbol)}"><td>${primeira}</td><td class="col-preco">${celulaPreco(a)}</td><td>${pct(v.dia, a.symbol === "CDI" ? 3 : 2)}</td><td class="col-mes">${pct(v.mes)}</td><td>${pct(v.ano)}</td><td>${pct(v.m12)}</td><td class="col-spark">${sparkline(a.symbol)}</td>${ed}</tr>`;
+  return `<tr class="ativo" data-sym="${esc(a.symbol)}"><td>${primeira}</td><td class="col-preco">${celulaPreco(a)}</td><td>${pct(v.dia, a.symbol === "CDI" ? 3 : 2)}</td><td class="col-mes">${pctDesde(v, "mes")}</td><td>${pctDesde(v, "ano")}</td><td>${pctDesde(v, "m12")}</td><td class="col-spark">${sparkline(a.symbol)}</td>${ed}</tr>`;
 }
 function renderGeral() {
   const L = lista();
@@ -674,6 +693,8 @@ function renderGeral() {
     ? grupos.map((g, gi) => `${gi ? '<tr class="espaco" aria-hidden="true"><td colspan="8"></td></tr>' : ""}<tr class="grupo"><td colspan="8">${esc(g.nome)}</td></tr>` + g.itens.map(([a, i]) => linhaAtivo(a, i, L.length)).join("")).join("")
     : `<tr><td colspan="8" class="vazio">Nenhum ativo na lista. Use "Editar lista" para adicionar.</td></tr>`;
   document.querySelectorAll(".col-ed").forEach((el) => el.classList.toggle("oculto", !S.editando));
+  const parciais = L.map((a) => { const v = variacoes(a.symbol); const ds = [...new Set(["mes", "ano", "m12"].map((k) => v.desde?.[k]).filter(Boolean))]; return ds.length ? `${a.ticker} desde ${ds.map(fmtData).join(" / ")}` : null; }).filter(Boolean);
+  $("notaParcial").textContent = parciais.length ? "* Medido a partir da primeira cotação confiável da fonte, porque antes disso o histórico falta ou tem erro: " + parciais.join("; ") + "." : "";
   $("notaMoeda").textContent = S.brl
     ? "Valores e variações em reais: para ativos negociados em outras moedas, o resultado já inclui a variação do câmbio. Índices seguem em pontos no preço, mas as variações estão em reais."
     : "Valores e variações na moeda em que cada ativo é negociado. Variações de mês e ano usam o fechamento do último pregão do período anterior.";
