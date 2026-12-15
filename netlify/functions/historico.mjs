@@ -133,6 +133,7 @@ async function um(symbol, range, interval) {
 
   return {
     nome: m.longName || m.shortName || symbol,
+    curto: m.shortName || "",
     moeda,
     tipo: m.instrumentType || "",
     bolsa: m.fullExchangeName || m.exchangeName || "",
