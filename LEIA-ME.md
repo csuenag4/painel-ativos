@@ -65,4 +65,5 @@ Se esquecer o passo 11: vá em **Project configuration > Environment variables**
 - O Yahoo não é uma fonte oficial: as cotações têm atraso e o serviço pode mudar sem aviso.
 - Alguns ETFs de renda fixa da B3 (B5P211, IMAB11 e parecidos) têm no Yahoo um trecho de preço congelado entre 2023 e jan/2026. O painel retira esses trechos e avisa embaixo do gráfico.
 - As cotações têm o atraso da fonte (cerca de 15 minutos na B3 e 20 minutos em Londres), e o painel guarda cada consulta por até 5 minutos. Com o site aberto, ele se atualiza sozinho a cada 10 minutos.
+- O Yahoo às vezes deixa de publicar o fechamento diário de ETFs da B3 e de Londres por alguns pregões. O painel completa esses dias com as cotações de hora em hora e calcula a variação do dia pelo fechamento anterior que o Yahoo informa na consulta do dia.
 - No período Máx. os gráficos usam fechamentos semanais. O CDI vai no máximo até 10 anos (limite do Banco Central).

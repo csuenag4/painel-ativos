@@ -128,6 +128,44 @@ async function um(symbol, range, interval) {
     const a = adj[i] != null && isFinite(adj[i]) && adj[i] > 0 ? adj[i] : c;
     porDia.set(isoDate(ts[i], off), [c * fator, a * fator]); // último registro do dia prevalece
   }
+  // O Yahoo às vezes deixa pregões recentes sem barra diária (ou com fechamento vazio) em ETFs da B3 e de Londres.
+  // Quando falta algum dia útil nas últimas semanas, completa com o último preço de cada dia vindo das barras de 60 minutos.
+  const completados = [];
+  if (range === "5y" && m.regularMarketTime) {
+    const hoje = isoDate(m.regularMarketTime, off);
+    const todosOsDias = m.instrumentType === "CRYPTOCURRENCY";
+    const falta = [];
+    const d = new Date(hoje + "T12:00:00Z");
+    for (let k = 1; k <= 30; k++) {
+      d.setUTCDate(d.getUTCDate() - 1);
+      const dow = d.getUTCDay();
+      const iso = d.toISOString().slice(0, 10);
+      if ((todosOsDias || (dow !== 0 && dow !== 6)) && !porDia.has(iso)) falta.push(iso);
+    }
+    if (falta.length) {
+      try {
+        const h = await buscarYahoo(symbol, "1mo", "60m");
+        const hoff = h.meta?.gmtoffset ?? off;
+        const hts = h.timestamp || [], hc = h.indicators?.quote?.[0]?.close || [];
+        const ultimoDoDia = new Map();
+        for (let i = 0; i < hts.length; i++) {
+          if (hc[i] == null || !isFinite(hc[i]) || hc[i] <= 0) continue;
+          ultimoDoDia.set(isoDate(hts[i], hoff), hc[i] * fator);
+        }
+        for (const dia of falta) {
+          if (!ultimoDoDia.has(dia)) continue; // feriado ou sem negócio
+          const c = ultimoDoDia.get(dia);
+          // fator de ajuste (proventos) do dia anterior conhecido; nos ETFs de acumulação é 1
+          const ant = [...porDia.entries()].filter(([x]) => x < dia).sort((x, y) => (x[0] < y[0] ? 1 : -1))[0];
+          const fa = ant ? ant[1][1] / ant[1][0] : 1;
+          porDia.set(dia, [c, c * fa]);
+          completados.push(dia);
+        }
+      } catch (e) {
+        /* sem as barras de 60 min: segue só com o diário */
+      }
+    }
+  }
   let pts = [...porDia.entries()].sort((x, y) => (x[0] < y[0] ? -1 : 1)).map(([d, [c, a]]) => [d, c, a]);
   const limpo = limpar(pts);
   pts = limpo.pts;
@@ -151,6 +189,7 @@ async function um(symbol, range, interval) {
     c: pts.map((p) => [p[0], +p[1].toPrecision(8)]),
     a: pts.map((p) => +p[2].toPrecision(8)),
     removidos: limpo.removidos,
+    completados: completados.sort(),
   };
 }
 
@@ -169,7 +208,7 @@ export default async (req) => {
   if (!symbols.length) return Response.json({ erro: "Informe symbols" }, { status: 400 });
 
   const dados = {};
-  await emLotes(symbols, 8, async (s) => {
+  await emLotes(symbols, 12, async (s) => {
     try {
       dados[s] = await um(s, range, interval);
     } catch (e) {

@@ -433,8 +433,9 @@ function ehIndice(sym) { const h = H["5y"][sym] || H.max[sym]; return /INDEX/i.t
 
 async function carregarHist(range, syms) {
   const falta = [...new Set(syms)].filter((s) => s !== "CDI" && !H[range][s]);
-  for (let i = 0; i < falta.length; i += 25) {
-    const lote = falta.slice(i, i + 25);
+  const lotes = [];
+  for (let i = 0; i < falta.length; i += 8) lotes.push(falta.slice(i, i + 8));
+  await Promise.all(lotes.map(async (lote) => {
     try {
       const j = await api(`/api/historico?range=${range}&symbols=${encodeURIComponent(lote.join(","))}`);
       Object.assign(H[range], j.dados || {});
@@ -442,7 +443,7 @@ async function carregarHist(range, syms) {
     } catch (e) {
       lote.forEach((s) => { H[range][s] = { erro: e.message }; });
     }
-  }
+  }));
   // câmbio para moedas que ainda não temos
   const moedas = new Set();
   for (const s of syms) { const m = H[range][s]?.moeda; if (m && m !== "BRL") moedas.add(m); }
@@ -480,10 +481,20 @@ function fxEm(range, moeda, d) {
   const i = buscaAte(h.c, d);
   return i >= 0 ? h.c[i][1] : h.c[0][1];
 }
+// Preço mais recente: o da consulta do dia (5 em 5 min) quando é mais novo que o da série diária
+function precoAtual(sym) {
+  const h = H["5y"][sym], h1 = H["1d"][sym];
+  let r = h && !h.erro && h.preco ? { preco: h.preco, data: h.dataPreco, ms: Date.parse(h.horaPreco || 0) || 0 } : null;
+  if (h1 && !h1.erro && h1.preco && h1.hora && (!r || h1.hora * 1000 > r.ms)) {
+    r = { preco: h1.preco, data: new Date(h1.hora * 1000).toISOString().slice(0, 10), ms: h1.hora * 1000 };
+  }
+  return r;
+}
 function fxAtual(moeda) {
   if (!moeda || moeda === "BRL") return 1;
+  const pa = precoAtual(moeda + "BRL=X");
   const h = H["5y"][moeda + "BRL=X"];
-  return h?.preco || (h?.c?.length ? h.c[h.c.length - 1][1] : null);
+  return pa?.preco || (h?.c?.length ? h.c[h.c.length - 1][1] : null);
 }
 // Série [[data, valor]]; ajustado = preço com proventos reinvestidos
 function serie(sym, range, ajustado) {
@@ -491,18 +502,19 @@ function serie(sym, range, ajustado) {
   const h = H[range][sym];
   if (!h || h.erro || !h.c) return [];
   let out = h.c.map((p, i) => [p[0], ajustado ? h.a[i] : p[1]]);
-  if (h.preco && h.dataPreco && range === "5y") {
+  const pa = precoAtual(sym);
+  if (pa && pa.data) {
     const ult = out[out.length - 1];
     const fator = ajustado && ult ? h.a[h.a.length - 1] / h.c[h.c.length - 1][1] : 1;
-    if (!ult || h.dataPreco > ult[0]) out.push([h.dataPreco, h.preco * fator]);
-    else if (h.dataPreco === ult[0]) out[out.length - 1] = [ult[0], h.preco * fator];
+    if (!ult || pa.data > ult[0]) out.push([pa.data, pa.preco * fator]);
+    else if (pa.data === ult[0]) out[out.length - 1] = [ult[0], pa.preco * fator];
   }
   if (S.brl && h.moeda && h.moeda !== "BRL") {
     out = out.map(([d, v]) => { const f = fxEm(range, h.moeda, d); return f ? [d, v * f] : null; }).filter(Boolean);
-    if (out.length && range === "5y" && h.dataPreco === out[out.length - 1][0]) {
+    if (out.length && range === "5y" && pa && pa.data === out[out.length - 1][0]) {
       const f = fxAtual(h.moeda);
       const base = ajustado ? h.a[h.a.length - 1] / h.c[h.c.length - 1][1] : 1;
-      if (f && h.preco) out[out.length - 1][1] = h.preco * base * f;
+      if (f) out[out.length - 1][1] = pa.preco * base * f;
     }
   }
   return out;
@@ -533,6 +545,16 @@ function variacoes(sym) {
     mes: r(bMes), ano: r(bAno), m12: r(b12),
     desde: { mes: bMes?.parcial ? bMes.d : null, ano: bAno?.parcial ? bAno.d : null, m12: b12?.parcial ? b12.d : null },
   };
+  // Variação do dia pelo fechamento anterior que o próprio Yahoo informa (não depende de a série diária estar completa)
+  const h1 = H["1d"][sym];
+  if (sym !== "CDI" && h1 && !h1.erro && h1.preco && h1.anterior) {
+    let d = h1.preco / h1.anterior;
+    if (S.brl && h1.moeda && h1.moeda !== "BRL") {
+      const fx = H["1d"][h1.moeda + "BRL=X"];
+      d = fx?.preco && fx?.anterior ? d * (fx.preco / fx.anterior) : null;
+    }
+    v.dia = d == null ? v.dia : d - 1;
+  }
   if (sym === "CDI") { const c = CDI["5y"]; const t = c?.[c.length - 1]?.[2]; v.dia = t != null ? t / 100 : null; v.taxaAno = t != null ? Math.pow(1 + t / 100, 252) - 1 : null; }
   return v;
 }
@@ -660,9 +682,10 @@ function celulaPreco(a) {
   if (!h) return '<span class="nulo">…</span>';
   if (h.erro) return `<span class="falha" title="${esc(h.erro)}">sem dados</span>`;
   const idx = ehIndice(a.symbol);
-  let v = h.preco, m = h.moeda;
-  if (S.brl && !idx && m !== "BRL") { const f = fxAtual(m); v = f ? v * f : null; m = "BRL"; }
-  const dt = h.dataPreco && h.dataPreco !== hojeISO() ? `<span class="dt">em ${fmtData(h.dataPreco).slice(0, 5)}</span>` : "";
+  const pa = precoAtual(a.symbol);
+  let v = pa?.preco, m = h.moeda;
+  if (S.brl && !idx && m !== "BRL") { const f = fxAtual(m); v = f && v != null ? v * f : null; m = "BRL"; }
+  const dt = pa?.data && pa.data !== hojeISO() ? `<span class="dt">em ${fmtData(pa.data).slice(0, 5)}</span>` : "";
   return preco(v, m, idx) + dt;
 }
 function pctDesde(v, campo) {
@@ -1088,7 +1111,8 @@ function guardarLocal() { try { localStorage.setItem(LS + ".lista", JSON.stringi
 async function carregarTudo(forcar) {
   if (forcar) { H["5y"] = {}; H.max = {}; H["1d"] = {}; CDI["5y"] = null; CDI.max = null; S.erros = []; }
   const syms = S.ativos.map((a) => a.symbol);
-  await Promise.all([carregarHist("5y", [...syms, ...FX_BASE]), carregarCDI("5y")]);
+  const semCDI = syms.filter((s) => s !== "CDI");
+  await Promise.all([carregarHist("5y", [...syms, ...FX_BASE]), carregarHist("1d", [...semCDI, ...FX_BASE]), carregarCDI("5y")]);
   render();
 }
 $("btAtualizar").onclick = async () => { $("btAtualizar").disabled = true; $("stTexto").textContent = "Atualizando…"; await carregarTudo(true); $("btAtualizar").disabled = false; };
