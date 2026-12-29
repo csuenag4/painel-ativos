@@ -6,7 +6,8 @@ A lista de ativos fica salva no Netlify: você edita com senha e qualquer pessoa
 ## O que tem na pasta
 
 - `public/index.html`: o painel
-- `netlify/functions/`: quatro funções (cotações, busca de ativos, CDI e lista salva)
+- `netlify/functions/`: funções de cotações, busca de ativos, CDI, lista salva e patrimônio dos fundos
+- `netlify/lib/`: código e base inicial do patrimônio
 - `netlify.toml` e `package.json`: configuração do Netlify (não precisa mexer)
 
 ## Publicar pela primeira vez
@@ -47,6 +48,7 @@ Se esquecer o passo 11: vá em **Project configuration > Environment variables**
 - **Visão geral**: preço, variação do dia, do mês, do ano e de 12 meses, com a tendência de 12 meses. Clique num ativo para abrir o gráfico.
 - **Hoje**: gráfico do dia de 5 em 5 minutos para cada ativo, com a linha do fechamento anterior. Em cima fica o gráfico grande do ativo escolhido; embaixo, um quadro pequeno para cada ativo da lista.
 - **Gráfico do ativo**: preço no período (1M a Máx.), retorno, retorno ao ano, volatilidade, maior queda e o gráfico de quedas.
+- **Patrimônio do fundo (AuM)**: fica na aba Gráfico do ativo, abaixo das quedas. Mostra o patrimônio atual, a variação, a captação líquida estimada, a tração dos últimos 6 meses, o porte e dois gráficos (evolução e entrada/saída por mês). Não aparece para cripto, câmbio, índices e CDI.
 - **Comparar**: até 6 ativos em base 100, com o CDI como referência.
 - **Moeda original / Em reais**: em reais, ativos em dólar, libra ou euro são convertidos pelo câmbio de cada dia, então a variação já inclui o câmbio.
 - **Editar lista**: buscar e adicionar ativos, trocar nome e grupo, mudar a ordem, remover. Só vale para todos depois de **Salvar lista**.
@@ -67,3 +69,7 @@ Se esquecer o passo 11: vá em **Project configuration > Environment variables**
 - As cotações têm o atraso da fonte (cerca de 15 minutos na B3 e 20 minutos em Londres), e o painel guarda cada consulta por até 5 minutos. Com o site aberto, ele se atualiza sozinho a cada 10 minutos.
 - O Yahoo às vezes deixa de publicar o fechamento diário de ETFs da B3 e de Londres por alguns pregões. O painel completa esses dias com as cotações de hora em hora e calcula a variação do dia pelo fechamento anterior que o Yahoo informa na consulta do dia.
 - No período Máx. os gráficos usam fechamentos semanais. O CDI vai no máximo até 10 anos (limite do Banco Central).
+- Patrimônio dos ETFs da B3: CVM (valor quase diário e histórico mensal desde fev/2024). A CVM pode demorar até 90 dias para mostrar um mês em que a carteira está em sigilo; nesse caso falta o ponto daquele mês.
+- Patrimônio dos ETFs de Londres: Vanguard (VWRA), iShares (IWMO e EMVL) e, para os demais, o total do fundo no Yahoo, sem histórico anterior. O painel guarda o valor todo dia às 9h30 de Brasília, e o gráfico cresce a partir daí.
+- A captação é uma estimativa: variação do patrimônio menos o efeito do preço do ETF no período.
+- ETF da B3 lançado depois de dez/2026 precisa ser incluído na lista `netlify/lib/aum-dados.mjs`.

@@ -267,6 +267,20 @@ footer .assin{color:var(--text)}
       <div class="grafico baixo"><canvas id="gQueda" aria-label="Gráfico de quedas"></canvas></div>
       <p class="aviso" id="gAviso"></p>
     </div>
+    <div class="card oculto" id="cardAum">
+      <h2>Patrimônio do fundo (AuM)</h2>
+      <p class="sub" id="aSub"></p>
+      <div class="tiles" id="aTiles"></div>
+      <div id="aGrafs">
+        <div class="titulo-sec">Evolução do patrimônio</div>
+        <div class="grafico" style="height:260px"><canvas id="aLinha" aria-label="Gráfico da evolução do patrimônio"></canvas></div>
+        <div id="aFluxoBox">
+          <div class="titulo-sec">Entrada e saída de dinheiro por mês (estimativa)</div>
+          <div class="grafico" style="height:190px"><canvas id="aFluxo" aria-label="Gráfico de captação mensal"></canvas></div>
+        </div>
+      </div>
+      <p class="aviso" id="aAviso"></p>
+    </div>
   </section>
 
   <!-- COMPARAR -->
@@ -292,7 +306,7 @@ footer .assin{color:var(--text)}
 
 <footer>
   <div class="wrap">
-    <p>Cotações do Yahoo Finance, com atraso, e CDI do Banco Central. Retornos calculados com preços ajustados por proventos quando a fonte informa. Na opção "Em reais", ativos em outras moedas são convertidos pelo câmbio de cada dia.</p>
+    <p>Cotações do Yahoo Finance, com atraso, CDI do Banco Central e patrimônio dos fundos da CVM, das gestoras e do Yahoo. Retornos calculados com preços ajustados por proventos quando a fonte informa. Na opção "Em reais", ativos em outras moedas são convertidos pelo câmbio de cada dia.</p>
     <p>Material informativo, sem recomendação de compra ou venda. Rentabilidade passada não garante rentabilidade futura.</p>
     <p class="assin">Cesar Suenaga · Consultor de valores mobiliários CVM 004169-6 · cesarsuenaga.netlify.app</p>
   </div>
@@ -615,7 +629,7 @@ Chart.defaults.font.size = 12;
 let T = {};
 function lerTema() {
   const g = (v) => cssVar(v);
-  T = { linha: g("--linha"), preenche: g("--preenche"), queda: g("--queda"), quedaP: g("--queda-preenche"), bench: g("--bench"), base: g("--base"),
+  T = { linha: g("--linha"), preenche: g("--preenche"), queda: g("--queda"), quedaP: g("--queda-preenche"), bench: g("--bench"), pos: g("--pos"), neg: g("--neg"), base: g("--base"),
     grade: g("--grade"), eixo: g("--eixo"), tooltip: g("--tooltip"), mira: g("--mira"), eixoTxt: g("--eixo-txt"), surface: g("--surface") };
   Chart.defaults.color = T.eixoTxt;
 }
@@ -746,6 +760,7 @@ async function renderGrafico() {
   let moeda = sym === "CDI" ? null : h?.moeda;
   if (S.brl && moeda && moeda !== "BRL" && !idx) moeda = "BRL";
   $("gSub").textContent = [nomeExibido(a), h?.bolsa, sym === "CDI" ? "índice acumulado" : idx ? "em pontos" : moeda ? "preços em " + moeda : ""].filter(Boolean).join(" · ");
+  renderAum(sym).catch((e) => { $("aSub").textContent = "Não consegui montar o patrimônio: " + e.message; });
   await garantir(range, [sym]);
   if (range === "max" && S.brl && h?.moeda && h.moeda !== "BRL") await carregarHist("max", [h.moeda + "BRL=X"]);
   const sPreco = S.brl && idx ? (() => { const b = S.brl; S.brl = false; const r = serie(sym, range, false); S.brl = b; return r; })() : serie(sym, range, false);
@@ -793,6 +808,96 @@ async function renderGrafico() {
   if (S.brl && h?.moeda && h.moeda !== "BRL" && !idx) avisos.push(`Convertido de ${h.moeda} para reais pelo câmbio de cada dia.`);
   if (!idx && sym !== "CDI") avisos.push("O retorno usa preços ajustados por proventos; o gráfico de cima mostra o preço de tela.");
   $("gAviso").textContent = avisos.join(" ");
+}
+
+/* ============ Patrimônio (AuM) ============ */
+const AUM = {};
+const temAuM = (s) => !!s && s !== "CDI" && !/^\^|=X$|=F$|-(USD|BRL|EUR)$/.test(s);
+function grande(v, moeda, sinal) { // R$ 1,49 bi
+  const a = Math.abs(v), s = sinal ? (v > 0 ? "+" : v < 0 ? "−" : "") : v < 0 ? "−" : "";
+  const n = a >= 999.5e6 ? nf(a / 1e9, a >= 99.5e9 ? 0 : a >= 9.95e9 ? 1 : 2) + " bi" : a >= 1e6 ? nf(a / 1e6, a >= 99.5e6 ? 0 : 1) + " mi" : nf(a / 1e3, 0) + " mil";
+  return s + (moeda ? (SIMB[moeda] || moeda) + " " : "") + n;
+}
+function buscarAuM(sym) {
+  if (!AUM[sym]) AUM[sym] = api(`/api/aum?symbol=${encodeURIComponent(sym)}`).catch((e) => ({ erro: "Não consegui buscar o patrimônio agora: " + e.message })).then((r) => { if (r.erro || r.parcial) delete AUM[sym]; return r; });
+  return AUM[sym];
+}
+// último valor de cada mês
+function porMes(hist) { const m = new Map(); for (const [d, v] of hist) m.set(d.slice(0, 7), [d, v]); return [...m.values()]; }
+// Captação = quanto o patrimônio mudou além do que a variação do preço explica
+function fluxos(sym, meses, moeda) {
+  const h = H["5y"][sym];
+  if (!h || h.erro || !h.c || !moeda) return [];
+  const brl = S.brl; S.brl = false; const sp = serie(sym, "5y", false); S.brl = brl;
+  const px = (d) => {
+    const i = buscaAte(sp, d); if (i < 0 || dias(sp[i][0], d) > TOL_DIAS) return null;
+    if (h.moeda === moeda) return sp[i][1];
+    const a = fxEm("5y", h.moeda, d), b = fxEm("5y", moeda, d); return a && b ? (sp[i][1] * a) / b : null;
+  };
+  const out = [];
+  for (let i = 1; i < meses.length; i++) {
+    const [d0, v0] = meses[i - 1], [d1, v1] = meses[i];
+    const seguidos = dias(d0, d1) <= 45, p0 = px(d0), p1 = px(d1);
+    out.push({ d0, d1, v0, f: p0 && p1 && dias(d0, d1) <= 125 ? v1 - (v0 * p1) / p0 : null, seguidos });
+  }
+  return out;
+}
+function janela(fl, ult, n) { // soma da captação dos últimos n meses; tudo ou desde quando houver dado contínuo
+  const ini = addMeses(ult, -n), w = [];
+  for (let i = fl.length - 1; i >= 0; i--) { if (fl[i].f == null || dias(fl[i].d0, ini) > 12) break; w.unshift(fl[i]); }
+  if (!w.length) return null;
+  return { soma: w.reduce((a, x) => a + x.f, 0), base: w[0].v0, desde: w[0].d0, completa: Math.abs(dias(w[0].d0, ini)) <= 20 };
+}
+const mesAno = (d) => MESES[+d.slice(5, 7) - 1] + "/" + d.slice(2, 4);
+let tentAum = 0;
+async function renderAum(sym) {
+  const card = $("cardAum");
+  if (!temAuM(sym)) { card.classList.add("oculto"); return; }
+  card.classList.remove("oculto");
+  if (card.dataset.sym !== sym) {
+    card.dataset.sym = sym; tentAum = 0;
+    $("aSub").textContent = "Buscando o patrimônio…"; $("aTiles").innerHTML = ""; $("aAviso").textContent = ""; $("aGrafs").classList.add("oculto");
+  }
+  const r = await buscarAuM(sym);
+  if (S.gSym !== sym || S.aba !== "grafico") return;
+  if (r.erro) { $("aSub").textContent = r.erro; $("aTiles").innerHTML = ""; $("aGrafs").classList.add("oculto"); return; }
+  const meses = porMes(r.hist), [dU, vU] = meses[meses.length - 1], M = r.moeda;
+  const escopo = { fundo: "", classe: " da classe de cotas deste ETF", total: " do fundo inteiro, somando todas as classes de cotas" }[r.escopo] || "";
+  $("aSub").textContent = `Quanto dinheiro está investido no ETF. Valores${escopo} ${M ? "em " + ({ BRL: "reais", USD: "dólares" }[M] || M) : "na moeda do fundo"}. Fonte: ${r.fonte}.`;
+  const fl = fluxos(sym, meses, M), j12 = janela(fl, dU, 12), j6 = janela(fl, dU, 6);
+  const alvo = addMeses(dU, -12), b12 = meses.find((x) => Math.abs(dias(x[0], alvo)) <= 20) || (meses.length > 1 && meses[0][0] > alvo ? meses[0] : null);
+  let tr = null;
+  if (j6 && j6.base > 0 && dias(j6.desde, dU) >= 50) { const q = j6.soma / j6.base; tr = q > 0.03 ? ["▲ Ganhando", "pos", q] : q < -0.03 ? ["▼ Perdendo", "neg", q] : ["Estável", "", q]; }
+  const usd = M === "USD" ? vU : M === "BRL" && fxAtual("USD") ? vU / fxAtual("USD") : null;
+  const pctBase = (x) => (Math.abs(x) >= 10 ? "mais de 10 vezes o" : nf(Math.abs(x) * 100, 0) + "% do");
+  const tiles = [
+    ["Patrimônio atual", grande(vU, M), "", "em " + fmtData(dU) + (r.total ? `; fundo inteiro ${grande(r.total[1], M)}` : "")],
+    b12 ? ["Variação do patrimônio", vU / b12[1] >= 11 ? nf(vU / b12[1], 0) + "x" : pctTxt(vU / b12[1] - 1, 0), classe(vU / b12[1] - 1), `era ${grande(b12[1], M)} em ${mesAno(b12[0])}`] : null,
+    j12 ? ["Captação líquida", grande(j12.soma, M, true), classe(j12.soma), `desde ${mesAno(j12.desde)}, ${pctBase(j12.soma / j12.base)} patrimônio inicial`] : null,
+    tr ? ["Tração recente", tr[0], tr[1], Math.abs(tr[2]) < 0.01 ? `quase sem entrada ou saída desde ${mesAno(j6.desde)}` : `${tr[2] >= 0 ? "entrou" : "saiu"} o equivalente a ${pctBase(tr[2])} patrimônio desde ${mesAno(j6.desde)}`] : null,
+    usd ? ["Porte", usd >= 1e9 ? "Grande" : usd >= 1e8 ? "Médio" : "Pequeno", "", usd >= 1e9 ? "acima de US$ 1 bilhão" : usd >= 1e8 ? "entre US$ 100 milhões e US$ 1 bilhão" : `cerca de ${grande(usd, "USD")}, abaixo de US$ 100 milhões`] : null,
+  ].filter(Boolean);
+  $("aTiles").innerHTML = tiles.map(([b, v, c, t]) => `<div class="tile"><b>${b}</b><span class="${c}">${v}</span><small>${t}</small></div>`).join("");
+  const av = [];
+  if (meses.length > 1) {
+    $("aGrafs").classList.remove("oculto");
+    const op = opcoes({ longo: true, min: 0, yFmt: (v) => (v ? grande(v, "") : "0"), rotulo: (it) => " " + grande(it.parsed.y, M) });
+    op.scales.x.afterBuildTicks = (ax) => { const n = meses.length, st = Math.max(1, Math.ceil(n / (ax.width < 480 ? 4 : 7))); ax.ticks = meses.filter((_, i) => (n - 1 - i) % st === 0).map((x) => ({ value: ms(x[0]) })); };
+    desenhar("aLinha", { type: "line", data: { datasets: [{ data: meses.map(([d, v]) => ({ x: ms(d), y: v })), borderColor: T.linha, backgroundColor: T.preenche, fill: "origin", pointRadius: meses.length < 8 ? 3 : 0, pointBackgroundColor: T.linha }] }, options: op, plugins: [mira] });
+    const fb = fl.filter((x) => x.f != null);
+    $("aFluxoBox").classList.toggle("oculto", fb.length < 2);
+    if (fb.length >= 2) {
+      const of = opcoes({ longo: true, yFmt: (v) => (v ? grande(v, "") : "0"), rotulo: (it) => ` ${it.parsed.y >= 0 ? "Entrada" : "Saída"} de ${grande(Math.abs(it.parsed.y), M)}` });
+      of.scales.x = { type: "category", grid: { display: false }, border: { color: T.eixo }, ticks: { maxTicksLimit: 7, maxRotation: 0 } };
+      of.plugins.tooltip.callbacks.title = (it) => it[0].label;
+      desenhar("aFluxo", { type: "bar", data: { labels: fb.map((x) => mesAno(x.d1)), datasets: [{ data: fb.map((x) => x.f), backgroundColor: fb.map((x) => (x.f >= 0 ? T.pos : T.neg)), borderRadius: 3, maxBarThickness: 18, categoryPercentage: 0.9, barPercentage: 0.85 }] }, options: of });
+      if (fb.some((x) => !x.seguidos)) av.push("Quando falta um mês na fonte, a barra seguinte soma mais de um mês.");
+    }
+  } else { $("aGrafs").classList.add("oculto"); av.push("A fonte só publica o valor atual deste fundo. O painel passou a guardar o número, e o gráfico aparece quando houver pelo menos dois meses."); }
+  if (j12 || fl.some((x) => x.f != null)) av.push("O patrimônio sobe e desce também com o preço dos ativos. A captação desconta esse efeito e mostra só o dinheiro que entrou ou saiu.");
+  if (tr) av.push("Tração: ganhando ou perdendo quando a captação dos últimos 6 meses passa de 3% do patrimônio.");
+  if (r.parcial && tentAum < 3) { tentAum++; av.push("Ainda carregando os meses mais antigos…"); setTimeout(() => { if (S.gSym === sym && S.aba === "grafico") renderAum(sym); }, 1500); }
+  $("aAviso").textContent = [...av, ...(r.avisos || [])].join(" ");
 }
 
 /* ============ Hoje (intradiário) ============ */
